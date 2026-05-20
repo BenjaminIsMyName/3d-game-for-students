@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Road Runner 3D</title>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial;
+            overflow: hidden;
+            background: #000;
+        }
+
+        #gameContainer {
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        #hud {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            z-index: 10;
+            color: #0f0;
+            font-family: monospace;
+            font-size: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 20px;
+            border: 2px solid #0f0;
+            border-radius: 8px;
+        }
+
+        #timer {
+            font-size: 32px;
+            color: #ff0;
+            margin-bottom: 10px;
+        }
+
+        #timer.warning {
+            color: #f80;
+        }
+
+        #timer.critical {
+            color: #f00;
+            animation: blink 0.2s infinite;
+        }
+
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        #overlay {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 100;
+            text-align: center;
+            display: none;
+            background: rgba(0, 0, 0, 0.95);
+            padding: 50px;
+            border: 3px solid #0f0;
+            border-radius: 15px;
+        }
+
+        #overlay.show {
+            display: block;
+        }
+
+        #overlay h1 {
+            font-size: 60px;
+            margin-bottom: 20px;
+        }
+
+        #overlay p {
+            font-size: 28px;
+            font-weight: bold;
+        }
+
+        #overlay button {
+            margin-top: 20px;
+            padding: 12px 30px;
+            font-size: 18px;
+            background: #0f0;
+            color: #000;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+
+        #overlay button:hover {
+            background: #0c0;
+        }
+
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            z-index: 10;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 14px 18px;
+            border-radius: 8px;
+            font-size: 18px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="gameContainer">
+        <div id="canvas"></div>
+
+        <div id="hud">
+            <div id="timer">⏱ 40.00s</div>
+            <div id="speed">🏎️ 0 km/h</div>
+            <div id="progress">📍 0%</div>
+            <div id="status">✅ על הכביש</div>
+        </div>
+
+        <div id="instructions">
+            חצים / WASD: נסיעה וסיבוב<br>
+            רווח: בלם
+        </div>
+
+        <div id="overlay">
+            <h1 id="overlayTitle">🎉</h1>
+            <p id="overlayText">ניצחת!</p>
+            <button onclick="location.reload()">שחק שוב</button>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // ============= GAME STATE =============
+        const game = {
+            timeLeft: 40000,
+            speed: 0,
+            progress: 0,
+            isRunning: true,
+            won: false,
+            lost: false,
+            stuck: false
+        };
+
+        const input = {
+            up: false,
+            down: false,
+            left: false,
+            right: false,
+            brake: false
+        };
+
+        // ============= THREE.JS SETUP =============
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.Fog(0x87CEEB, 450, 750);
+
+        const camera = new THREE.PerspectiveCamera(
+            75,
+            window.innerWidth / window.innerHeight,
+            0.1,
+            1500
+        );
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.getElementById('canvas').appendChild(renderer.domElement);
+
+        // ============= LIGHTING =============
+        scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+
+        const sunLight = new THREE.DirectionalLight(0xffffff, 0.9);
+        sunLight.position.set(150, 150, 100);
+        sunLight.castShadow = true;
+        sunLight.shadow.mapSize.width = 2048;
+        sunLight.shadow.mapSize.height = 2048;
+        sunLight.shadow.camera.far = 700;
+        sunLight.shadow.camera.left = -300;
+        sunLight.shadow.camera.right = 300;
+        sunLight.shadow.camera.top = 300;
+        sunLight.shadow.camera.bottom = -300;
+        scene.add(sunLight);
+
+        // ============= GROUND =============
+        const ground = new THREE.Mesh(
+            new THREE.PlaneGeometry(700, 1300),
+            new THREE.MeshLambertMaterial({ color: 0x228B22 })
+        );
+
+        ground.rotation.x = -Math.PI / 2;
+        ground.position.z = 520;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // ============= TRACK =============
+        const trackCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(0, 0.1, 0),
+            new THREE.Vector3(0, 0.1, 150),
+            new THREE.Vector3(60, 0.1, 250),
+            new THREE.Vector3(80, 0.1, 350),
+            new THREE.Vector3(50, 0.1, 450),
+            new THREE.Vector3(0, 0.1, 550),
+            new THREE.Vector3(-40, 0.1, 650),
+            new THREE.Vector3(-20, 0.1, 750),
+            new THREE.Vector3(0, 0.1, 850),
+            new THREE.Vector3(0, 0.1, 1000)
+        ]);
+
+        const trackPoints = trackCurve.getPoints(220);
+        const TRACK_WIDTH = 28;
+        const ROAD_HALF_WIDTH = TRACK_WIDTH / 2;
+
+        // ============= ROAD MESH =============
+        const roadGeo = new THREE.BufferGeometry();
+        const positions = [];
+        const indices = [];
+
+        for (let i = 0; i < trackPoints.length - 1; i++) {
+            const p = trackPoints[i];
+            const pNext = trackPoints[i + 1];
+
+            const dir = new THREE.Vector3()
+                .subVectors(pNext, p)
+                .normalize();
+
+            const right = new THREE.Vector3(-dir.z, 0, dir.x)
+                .normalize()
+                .multiplyScalar(ROAD_HALF_WIDTH);
+
+            positions.push(
+                p.x + right.x, p.y, p.z + right.z,
+                p.x - right.x, p.y, p.z - right.z
+            );
+
+            if (i < trackPoints.length - 2) {
+                const idx = i * 2;
+                indices.push(idx, idx + 2, idx + 1);
+                indices.push(idx + 1, idx + 2, idx + 3);
+            }
+        }
+
+        roadGeo.setAttribute(
+            'position',
+            new THREE.BufferAttribute(new Float32Array(positions), 3)
+        );
+
+        roadGeo.setIndex(
+            new THREE.BufferAttribute(new Uint32Array(indices), 1)
+        );
+
+        roadGeo.computeVertexNormals();
+
+        const roadMesh = new THREE.Mesh(
+            roadGeo,
+            new THREE.MeshLambertMaterial({ color: 0x333333 })
+        );
+
+        roadMesh.receiveShadow = true;
+        scene.add(roadMesh);
+
+        // ============= CENTER LINE =============
+        const lineGeo = new THREE.BufferGeometry();
+
+        lineGeo.setAttribute(
+            'position',
+            new THREE.BufferAttribute(
+                new Float32Array(trackPoints.flatMap(p => [p.x, p.y + 0.08, p.z])),
+                3
+            )
+        );
+
+        const line = new THREE.Line(
+            lineGeo,
+            new THREE.LineBasicMaterial({ color: 0xffff00 })
+        );
+
+        scene.add(line);
+
+        // ============= BARRIERS =============
+        const barrierMat = new THREE.MeshPhongMaterial({ color: 0xff8800 });
+
+        for (let i = 0; i < trackPoints.length; i += 5) {
+            const p = trackPoints[i];
+            const pNext = trackPoints[Math.min(i + 1, trackPoints.length - 1)];
+
+            const dir = new THREE.Vector3()
+                .subVectors(pNext, p)
+                .normalize();
+
+            const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+
+            for (let side of [-1, 1]) {
+                const barrier = new THREE.Mesh(
+                    new THREE.BoxGeometry(2, 1.4, 6),
+                    barrierMat
+                );
+
+                barrier.position.copy(p);
+                barrier.position.addScaledVector(right, side * (ROAD_HALF_WIDTH + 2));
+                barrier.position.y = 0.7;
+                barrier.castShadow = true;
+
+                barrier.rotation.y = Math.atan2(dir.x, dir.z);
+
+                scene.add(barrier);
+            }
+        }
+
+        // ============= FINISH LINE =============
+        const finish = new THREE.Mesh(
+            new THREE.BoxGeometry(TRACK_WIDTH + 12, 0.5, 5),
+            new THREE.MeshPhongMaterial({
+                color: 0x00ff00,
+                emissive: 0x008800
+            })
+        );
+
+        finish.position.copy(trackPoints[trackPoints.length - 3]);
+        finish.position.y = 0.3;
+        finish.castShadow = true;
+        scene.add(finish);
+
+        // ============= CAR =============
+        const carGroup = new THREE.Group();
+
+        const body = new THREE.Mesh(
+            new THREE.BoxGeometry(7, 3.5, 12),
+            new THREE.MeshPhongMaterial({ color: 0xff0000 })
+        );
+
+        body.position.y = 1.8;
+        body.castShadow = true;
+        carGroup.add(body);
+
+        const cabin = new THREE.Mesh(
+            new THREE.BoxGeometry(6, 3, 5),
+            new THREE.MeshPhongMaterial({ color: 0xcc0000 })
+        );
+
+        cabin.position.set(0, 3.8, -1.5);
+        cabin.castShadow = true;
+        carGroup.add(cabin);
+
+        const wheels = [];
+
+        for (let pos of [[-3.5, -3.5], [3.5, -3.5], [-3.5, 3.5], [3.5, 3.5]]) {
+            const wheel = new THREE.Mesh(
+                new THREE.CylinderGeometry(1.5, 1.5, 1.8, 16),
+                new THREE.MeshPhongMaterial({ color: 0x222222 })
+            );
+
+            wheel.rotation.z = Math.PI / 2;
+            wheel.position.set(pos[0], 1.5, pos[1]);
+            wheel.castShadow = true;
+
+            wheels.push(wheel);
+            carGroup.add(wheel);
+        }
+
+        scene.add(carGroup);
+
+        // Manual car state
+        let carX = 0;
+        let carZ = 0;
+        let carHeading = 0;
+        let carSpeed = 0;
+
+        const MAX_SPEED = 120;
+        const REVERSE_SPEED = 40;
+        const ACCEL = 85;
+        const BRAKE = 8;
+        const FRICTION = 0.985;
+        const TURN_SPEED = 2.4;
+
+        carGroup.position.set(carX, 0, carZ);
+
+        // ============= HELPERS =============
+        function getClosestTrackInfo(x, z) {
+            let bestIndex = 0;
+            let bestDistance = Infinity;
+
+            for (let i = 0; i < trackPoints.length; i++) {
+                const p = trackPoints[i];
+                const dx = x - p.x;
+                const dz = z - p.z;
+                const dist = Math.sqrt(dx * dx + dz * dz);
+
+                if (dist < bestDistance) {
+                    bestDistance = dist;
+                    bestIndex = i;
+                }
+            }
+
+            return {
+                index: bestIndex,
+                distance: bestDistance,
+                progress: bestIndex / (trackPoints.length - 1)
+            };
+        }
+
+        function showGameOver(won, reason) {
+            const overlay = document.getElementById('overlay');
+            const title = document.getElementById('overlayTitle');
+            const text = document.getElementById('overlayText');
+
+            overlay.classList.add('show');
+
+            if (won) {
+                title.textContent = '🎉';
+                title.style.color = '#0f0';
+                text.textContent = 'ניצחת! הגעת ליעד בזמן!';
+                text.style.color = '#0f0';
+            } else {
+                title.textContent = '💥';
+                title.style.color = '#f00';
+                text.textContent = reason || `הזמן נגמר! הגעת ל-${game.progress}%`;
+                text.style.color = '#f00';
+            }
+        }
+
+        // ============= INPUT =============
+        window.addEventListener('keydown', e => {
+            const k = e.key.toLowerCase();
+
+            if (k === 'w' || e.key === 'ArrowUp') input.up = true;
+            if (k === 's' || e.key === 'ArrowDown') input.down = true;
+            if (k === 'a' || e.key === 'ArrowLeft') input.left = true;
+            if (k === 'd' || e.key === 'ArrowRight') input.right = true;
+
+            if (k === ' ') {
+                input.brake = true;
+                e.preventDefault();
+            }
+        });
+
+        window.addEventListener('keyup', e => {
+            const k = e.key.toLowerCase();
+
+            if (k === 'w' || e.key === 'ArrowUp') input.up = false;
+            if (k === 's' || e.key === 'ArrowDown') input.down = false;
+            if (k === 'a' || e.key === 'ArrowLeft') input.left = false;
+            if (k === 'd' || e.key === 'ArrowRight') input.right = false;
+
+            if (k === ' ') input.brake = false;
+        });
+
+        // ============= GAME LOOP =============
+        let lastTime = Date.now();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const now = Date.now();
+            const dt = Math.min((now - lastTime) / 1000, 0.033);
+            lastTime = now;
+
+            if (game.isRunning && !game.won && !game.lost) {
+                game.timeLeft -= dt * 1000;
+
+                if (game.timeLeft <= 0) {
+                    game.timeLeft = 0;
+                    game.lost = true;
+                    showGameOver(false);
+                }
+
+                const trackInfo = getClosestTrackInfo(carX, carZ);
+                const isOnRoad = trackInfo.distance <= ROAD_HALF_WIDTH;
+                const isFarOffRoad = trackInfo.distance > ROAD_HALF_WIDTH + 18;
+
+                if (input.up) {
+                    carSpeed += ACCEL * dt;
+                }
+
+                if (input.down) {
+                    carSpeed -= ACCEL * dt * 0.7;
+                }
+
+                if (input.brake) {
+                    carSpeed *= Math.exp(-BRAKE * dt);
+                }
+
+                if (!input.up && !input.down) {
+                    carSpeed *= FRICTION;
+                }
+
+                if (!isOnRoad) {
+                    carSpeed *= 0.92;
+                }
+
+                if (isFarOffRoad && Math.abs(carSpeed) < 8) {
+                    game.lost = true;
+                    showGameOver(false, 'נתקעת מחוץ לכביש!');
+                }
+
+                carSpeed = Math.max(
+                    -REVERSE_SPEED,
+                    Math.min(MAX_SPEED, carSpeed)
+                );
+
+                const speedFactor = Math.min(Math.abs(carSpeed) / MAX_SPEED, 1);
+                const turnAmount = TURN_SPEED * dt * speedFactor;
+
+                if (input.left) {
+                    carHeading += turnAmount;
+                }
+
+                if (input.right) {
+                    carHeading -= turnAmount;
+                }
+
+                carX += Math.sin(carHeading) * carSpeed * dt;
+                carZ += Math.cos(carHeading) * carSpeed * dt;
+
+                carGroup.position.set(carX, 0, carZ);
+                carGroup.rotation.y = carHeading;
+
+                wheels.forEach(wheel => {
+                    wheel.rotation.x += carSpeed * dt * 0.15;
+                });
+
+                const updatedTrackInfo = getClosestTrackInfo(carX, carZ);
+
+                game.progress = Math.floor(updatedTrackInfo.progress * 100);
+                game.speed = Math.abs(carSpeed);
+
+                if (
+                    updatedTrackInfo.progress > 0.97 &&
+                    updatedTrackInfo.distance < ROAD_HALF_WIDTH
+                ) {
+                    game.won = true;
+                    showGameOver(true);
+                }
+
+                const status = document.getElementById('status');
+
+                if (updatedTrackInfo.distance <= ROAD_HALF_WIDTH) {
+                    status.textContent = '✅ על הכביש';
+                    status.style.color = '#0f0';
+                } else if (updatedTrackInfo.distance <= ROAD_HALF_WIDTH + 18) {
+                    status.textContent = '⚠️ ירדת מהכביש';
+                    status.style.color = '#ff0';
+                } else {
+                    status.textContent = '❌ רחוק מדי מהכביש';
+                    status.style.color = '#f00';
+                }
+            }
+
+            // ============= HUD =============
+            const sec = (game.timeLeft / 1000).toFixed(2);
+            const timer = document.getElementById('timer');
+
+            timer.textContent = `⏱ ${sec}s`;
+
+            timer.className =
+                game.timeLeft < 3000
+                    ? 'critical'
+                    : game.timeLeft < 5000
+                        ? 'warning'
+                        : '';
+
+            document.getElementById('speed').textContent =
+                `🏎️ ${game.speed.toFixed(0)} km/h`;
+
+            document.getElementById('progress').textContent =
+                `📍 ${game.progress}%`;
+
+            // ============= CAMERA =============
+            const backDistance = 28;
+            const height = 12;
+
+            camera.position.x = carX - Math.sin(carHeading) * backDistance;
+            camera.position.y = height;
+            camera.position.z = carZ - Math.cos(carHeading) * backDistance;
+
+            camera.lookAt(
+                carX + Math.sin(carHeading) * 15,
+                3,
+                carZ + Math.cos(carHeading) * 15
+            );
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
